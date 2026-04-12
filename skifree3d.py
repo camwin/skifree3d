@@ -81,6 +81,15 @@ class Player:
             self.angle -= TURN_SPEED
         if keys[pygame.K_RIGHT]:
             self.angle += TURN_SPEED
+            
+        # Mouse Turning
+        mx, my = pygame.mouse.get_pos()
+        center_x = WIDTH // 2
+        deadzone = 50
+        if mx < center_x - deadzone:
+            self.angle -= min(TURN_SPEED, (center_x - deadzone - mx) * 0.05)
+        elif mx > center_x + deadzone:
+            self.angle += min(TURN_SPEED, (mx - (center_x + deadzone)) * 0.05)
 
         # --- New Speed and Movement Physics ---
         angle_rad = math.radians(self.angle)
