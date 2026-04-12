@@ -36,12 +36,35 @@ screen = None
 font = None
 clock = None
 
-def get_ground_y(z):
-    """Calculates the ground height (undulation) at a given z-distance."""
-    # Combine several sine waves for a more natural terrain
-    y = math.sin(z * 0.01) * 30  # Gentle long rolls
-    y += math.sin(z * 0.05) * 10 # Medium bumps
-    y += math.sin(z * 0.025) * 5   # Small details
+def get_ground_y(x, z):
+    """Calculates the ground height (undulation) at a given x, z-coordinate."""
+    # Base terrain undulation
+    y = math.sin(z * 0.01) * 30
+    y += math.sin(z * 0.05) * 10
+    y += math.sin(x * 0.005 + z * 0.005) * 15 # Add some cross-slope variation
+
+    # --- Concave Trough Generation ---
+    # A periodic trigger for when troughs appear.
+    trough_active = math.sin(z / 1500.0) > 0.5
+    
+    if trough_active:
+        # A winding path for the trough center
+        trough_center_x = WIDTH / 2 + math.sin(z / 450.0) * (WIDTH / 2.5)
+        
+        trough_width = 350 # The half-width of the concave feature
+        trough_depth = 120 # How deep it goes at the center
+        
+        dist_from_center = abs(x - trough_center_x)
+        
+        if dist_from_center < trough_width:
+            # Use a cosine curve for a smooth U-shape.
+            # The factor is 1 at the center and fades to 0 at the edges.
+            angle = (dist_from_center / trough_width) * (math.pi / 2)
+            depth_factor = math.cos(angle)
+            
+            # Subtract from the terrain height to carve out the concave shape.
+            y -= depth_factor * trough_depth
+            
     return y
 
 class Player:
@@ -72,8 +95,8 @@ class Player:
 
         # --- Slope Physics ---
         # Calculate slope at player's position to affect speed
-        y_ahead = get_ground_y(self.z + 1)
-        y_behind = get_ground_y(self.z - 1)
+        y_ahead = get_ground_y(self.x, self.z + 1)
+        y_behind = get_ground_y(self.x, self.z - 1)
         slope_effect = (y_behind - y_ahead) / 2.0
 
         # Turning
@@ -81,15 +104,6 @@ class Player:
             self.angle -= TURN_SPEED
         if keys[pygame.K_RIGHT]:
             self.angle += TURN_SPEED
-            
-        # Mouse Turning
-        mx, my = pygame.mouse.get_pos()
-        center_x = WIDTH // 2
-        deadzone = 50
-        if mx < center_x - deadzone:
-            self.angle -= min(TURN_SPEED, (center_x - deadzone - mx) * 0.05)
-        elif mx > center_x + deadzone:
-            self.angle += min(TURN_SPEED, (mx - (center_x + deadzone)) * 0.05)
 
         # --- New Speed and Movement Physics ---
         angle_rad = math.radians(self.angle)
@@ -219,8 +233,8 @@ class Player:
             
             scale = CAMERA_DISTANCE / (CAMERA_DISTANCE + z_diff)
             
-            player_ground_y = get_ground_y(self.z)
-            p_ground_y = get_ground_y(pz)
+            player_ground_y = get_ground_y(self.x, self.z)
+            p_ground_y = get_ground_y(px, pz)
             y_diff = p_ground_y - player_ground_y
             
             player_base_y = int(HEIGHT * 0.8)
@@ -276,19 +290,30 @@ class Obstacle:
         self.z = z
         self.type = type # "tree", "rock", "jump", "skier", "snowboarder", "snowmobile", "lift_pole"
         self.size = random.uniform(0.8, 1.5)
+        
         self.passed = False
         self.dx = 0
         self.color = (random.randint(50, 200), random.randint(50, 200), random.randint(50, 200)) # For skiers/snowboarders
 
+        # Massive rocks for canyon walls
+        if self.type == "canyon_wall":
+            self.type = "rock"
+            self.size = random.uniform(3.0, 6.0) # Lower the size
+            gray_val = random.randint(80, 120)
+            self.color = (gray_val, gray_val, gray_val) # All grey
+
         if self.type in ["skier", "snowboarder"]:
             self.dx = random.uniform(-2.0, 2.0) # Increased speed
+        elif self.type == "deer":
+            self.dx = random.uniform(1.0, 3.0) * random.choice([-1, 1])
+            self.color = (139, 69, 19) # Brown
         elif self.type == "snowmobile":
             self.dx = random.uniform(-4, 4) # Increased speed
             if abs(self.dx) < 2: self.dx = 2 * (1 if self.dx > 0 else -1) # Ensure they are fast
             self.color = (200, 0, 0)
 
     def update(self):
-        if self.type in ["skier", "snowboarder", "snowmobile"]:
+        if self.type in ["skier", "snowboarder", "snowmobile", "deer"]:
             self.x += self.dx
             # Keep them on the 'mountain'
             # No bounds checking, let them ski endlessly
@@ -306,7 +331,7 @@ class Obstacle:
         scale = CAMERA_DISTANCE / (CAMERA_DISTANCE + z_diff)
         
         # --- Ground Undulation ---
-        obj_ground_y = get_ground_y(self.z)
+        obj_ground_y = get_ground_y(self.x, self.z)
         y_diff = obj_ground_y - player_ground_y
 
         player_base_y = int(HEIGHT * 0.8)
@@ -356,12 +381,27 @@ class Obstacle:
 
         elif self.type == "rock":
             rock_r = 25 * scale * self.size
-            pygame.draw.circle(screen, GRAY, (screen_x, screen_y), rock_r)
-            return pygame.Rect(screen_x - rock_r, screen_y - rock_r, rock_r*2, rock_r*2)
+            color = getattr(self, 'color', GRAY)
+            if self.size > 2.0:
+                # Draw a towering grey rock column/wall
+                wall_w = 40 * scale * self.size
+                wall_h = 100 * scale * self.size
+                points = [
+                    (screen_x - wall_w/2, screen_y + 2000 * scale), # Extend far down to look planted
+                    (screen_x + wall_w/2, screen_y + 2000 * scale),
+                    (screen_x + wall_w*0.4, screen_y - wall_h),
+                    (screen_x - wall_w*0.4, screen_y - wall_h),
+                ]
+                pygame.draw.polygon(screen, color, points)
+                pygame.draw.polygon(screen, (50, 50, 50), points, max(1, int(2*scale)))
+                return pygame.Rect(screen_x - wall_w/2, screen_y - wall_h, wall_w, wall_h)
+            else:
+                pygame.draw.circle(screen, GRAY, (screen_x, screen_y), rock_r)
+                return pygame.Rect(screen_x - rock_r*0.8, screen_y - rock_r*0.8, rock_r*1.6, rock_r*1.6)
         
         elif self.type == "jump":
-            jump_w = 80 * scale * self.size
-            jump_h = 20 * scale * self.size
+            jump_w = 160 * scale * self.size
+            jump_h = 40 * scale * self.size
             points = [
                 (screen_x - jump_w/2, screen_y),
                 (screen_x + jump_w/2, screen_y),
@@ -419,12 +459,75 @@ class Obstacle:
             return pygame.Rect(screen_x - body_w/2, screen_y - body_h, body_w, body_h + track_h)
 
         elif self.type == "lift_pole":
-            pole_w = 8 * scale * self.size
-            pole_h = 150 * scale * self.size
-            cross_w = 40 * scale * self.size
+            pole_w = 12 * scale * self.size
+            pole_h = 200 * scale * self.size
+            cross_w = 150 * scale * self.size
+            
+            # Main pole
             pygame.draw.rect(screen, GRAY, (screen_x - pole_w/2, screen_y - pole_h, pole_w, pole_h))
+            # Top crossbar
             pygame.draw.rect(screen, GRAY, (screen_x - cross_w/2, screen_y - pole_h, cross_w, pole_w))
+            
+            # Lift chairs
+            chair_w = 30 * scale * self.size
+            chair_h = 20 * scale * self.size
+            for chair_x in [-cross_w*0.4, cross_w*0.4]:
+                # Cable/hanger
+                pygame.draw.line(screen, BLACK, (screen_x + chair_x, screen_y - pole_h), (screen_x + chair_x, screen_y - pole_h + 40*scale), max(1, int(2*scale)))
+                # Chair seat
+                pygame.draw.rect(screen, (200, 50, 50), (screen_x + chair_x - chair_w/2, screen_y - pole_h + 40*scale, chair_w, chair_h))
+                # Skier in chair
+                pygame.draw.circle(screen, (255, 220, 180), (screen_x + chair_x, screen_y - pole_h + 35*scale), max(1, int(5*scale)))
+            
             return pygame.Rect(screen_x - pole_w/2, screen_y - pole_h, pole_w, pole_h)
+
+        elif self.type == "deer":
+            body_l = 30 * scale * self.size
+            body_h = 20 * scale * self.size
+            leg_h = 15 * scale * self.size
+            head_size = 8 * scale * self.size
+            
+            # Body
+            pygame.draw.ellipse(screen, self.color, (screen_x - body_l/2, screen_y - leg_h - body_h, body_l, body_h))
+            # Legs
+            pygame.draw.rect(screen, BLACK, (screen_x - body_l/3, screen_y - leg_h, max(1, 3*scale), leg_h))
+            pygame.draw.rect(screen, BLACK, (screen_x + body_l/4, screen_y - leg_h, max(1, 3*scale), leg_h))
+            # Head and neck
+            neck_dir = 1 if self.dx > 0 else -1
+            pygame.draw.circle(screen, self.color, (screen_x + neck_dir * body_l/2, screen_y - leg_h - body_h), head_size)
+            # Antlers
+            pygame.draw.line(screen, (200, 180, 150), (screen_x + neck_dir * body_l/2, screen_y - leg_h - body_h - head_size), (screen_x + neck_dir * body_l/2, screen_y - leg_h - body_h - head_size - 10*scale), max(1, int(2*scale)))
+            pygame.draw.line(screen, (200, 180, 150), (screen_x + neck_dir * body_l/2, screen_y - leg_h - body_h - head_size), (screen_x + neck_dir * body_l/2 + neck_dir*5*scale, screen_y - leg_h - body_h - head_size - 8*scale), max(1, int(2*scale)))
+
+            return pygame.Rect(screen_x - body_l/2, screen_y - leg_h - body_h, body_l, body_h + leg_h)
+
+        elif self.type == "ski_lodge":
+            lodge_w = 200 * scale * self.size
+            lodge_h = 100 * scale * self.size
+            roof_h = 60 * scale * self.size
+            
+            # Base building
+            pygame.draw.rect(screen, (139, 69, 19), (screen_x - lodge_w/2, screen_y - lodge_h, lodge_w, lodge_h))
+            
+            # Windows
+            win_w = 20 * scale * self.size
+            win_h = 30 * scale * self.size
+            for wx in [-lodge_w*0.3, -lodge_w*0.1, lodge_w*0.1, lodge_w*0.3]:
+                pygame.draw.rect(screen, (255, 255, 100), (screen_x + wx - win_w/2, screen_y - lodge_h*0.7, win_w, win_h))
+                
+            # Door
+            pygame.draw.rect(screen, (100, 50, 10), (screen_x - win_w, screen_y - win_h*1.5, win_w*2, win_h*1.5))
+            
+            # Roof
+            roof_points = [
+                (screen_x - lodge_w*0.6, screen_y - lodge_h),
+                (screen_x + lodge_w*0.6, screen_y - lodge_h),
+                (screen_x, screen_y - lodge_h - roof_h)
+            ]
+            pygame.draw.polygon(screen, WHITE, roof_points)
+            pygame.draw.polygon(screen, (100, 100, 100), roof_points, max(1, int(3*scale)))
+
+            return pygame.Rect(screen_x - lodge_w/2, screen_y - lodge_h - roof_h, lodge_w, lodge_h + roof_h)
 
         return None
 
@@ -504,7 +607,7 @@ class Yeti:
 
         scale = CAMERA_DISTANCE / (CAMERA_DISTANCE + z_diff)
         
-        obj_ground_y = get_ground_y(self.z)
+        obj_ground_y = get_ground_y(self.x, self.z)
         y_diff = obj_ground_y - player_ground_y
 
         player_base_y = int(HEIGHT * 0.8)
@@ -549,25 +652,49 @@ class Yeti:
         pygame.draw.line(screen, BLACK, (screen_x - yeti_w*0.2, screen_y - yeti_h*0.55), (screen_x + yeti_w*0.2, screen_y - yeti_h*0.55), max(1, int(3*scale)))
 
 def get_obstacle_type(x, z):
+    # --- Concave Trough Obstacle Logic ---
+    trough_active = math.sin(z / 1500.0) > 0.5 # Match get_ground_y
+    if trough_active:
+        trough_center_x = WIDTH / 2 + math.sin(z / 450.0) * (WIDTH / 2.5)
+        trough_width = 350 # Match get_ground_y
+        
+        dist_from_center = abs(x - trough_center_x)
+        
+        if dist_from_center < trough_width:
+            # Inside the trough. Let's make the slopes a bit rockier.
+            # The slope is steepest at the edges.
+            slope_factor = dist_from_center / trough_width
+            
+            r = random.random()
+            if r < 0.05 + (slope_factor * 0.2): # More rocks on steeper parts
+                return "rock"
+            elif r < 0.1:
+                return "jump"
+            else:
+                return None
+        # Outside the trough, fall through to normal generation
+
     # Determine if this spot is a trail or tree line
-    # Positive values are trails, negative are trees
-    # A mix of sine waves creates organic looking trails that wind down the mountain
     trail_val = math.sin(x / 400.0) + math.sin((x - z/2.5) / 600.0) + math.sin(x / 150.0) * 0.5
     
     if trail_val < 0.2:
         # Thick tree line
         r = random.random()
-        if r < 0.95: return "tree"
-        else: return "rock"
+        if r < 0.90: return "tree"
+        elif r < 0.98: return "rock"
+        else: return "ski_lodge" if random.random() < 0.05 else "tree"
     else:
         # Open trail
         r = random.random()
         if r < 0.01: return "tree"
         elif r < 0.03: return "rock"
         elif r < 0.10: return "jump"
-        elif r < 0.20: return "skier"
-        elif r < 0.30: return "snowboarder"
-        elif r < 0.32: return "snowmobile"
+        elif r < 0.18: return "skier"
+        elif r < 0.25: return "snowboarder"
+        elif r < 0.27: return "snowmobile"
+        elif r < 0.28: return "deer"
+        elif r < 0.282: return "ski_lodge"
+        elif r < 0.295: return "lift_pole"
         else: return None # Empty space on trail
 
 def draw_remote_player(p_data, player_z, player_x, player_ground_y):
@@ -576,7 +703,7 @@ def draw_remote_player(p_data, player_z, player_x, player_ground_y):
     if z_diff < -CAMERA_DISTANCE: return
 
     scale = CAMERA_DISTANCE / (CAMERA_DISTANCE + z_diff)
-    obj_ground_y = get_ground_y(p_data['z'])
+    obj_ground_y = get_ground_y(p_data['x'], p_data['z'])
     y_diff = obj_ground_y - player_ground_y
 
     player_base_y = int(HEIGHT * 0.8)
@@ -707,12 +834,84 @@ def run_game():
 
         # --- Drawing ---
         screen.fill(BLUE) # Sky
-        pygame.draw.rect(screen, WHITE, (0, HEIGHT // 2, WIDTH, HEIGHT // 2)) # Snow
+        
+        # --- Mountains Skyline ---
+        mountain_points = [(0, HEIGHT // 2)]
+        for mx in range(0, int(WIDTH) + 100, 100):
+            # Deterministic pseudo-random height
+            m_h = (math.sin(mx * 0.05) * 40) + (math.cos(mx * 0.02) * 80) + 150
+            mountain_points.append((mx, HEIGHT // 2 - m_h))
+        mountain_points.append((WIDTH, HEIGHT // 2))
+        pygame.draw.polygon(screen, (200, 210, 220), mountain_points)
+        pygame.draw.polygon(screen, (100, 100, 110), mountain_points, 2)
+        
+        pygame.draw.rect(screen, WHITE, (0, HEIGHT // 2, WIDTH, HEIGHT // 2)) # Base snow
+
+        # --- Concave Trough Drawing ---
+        # This builds a 3D mesh to properly show the contour of the trough.
+        player_ground_y_for_render = get_ground_y(player.x, player.z)
+        
+        trough_render_width = 350 * 2 # Covers the full width of the trough
+        num_segments = 12 # Break the pipe width into segments for a smoother curve
+        
+        prev_strip_points = None
+
+        for z_offset in range(400, 0, -10): # Iterate from far to near
+            z = player.z + z_offset
+            
+            trough_active = math.sin(z / 1500.0) > 0.5
+            if not trough_active:
+                prev_strip_points = None # Break the polygon chain
+                continue
+
+            trough_center_x = WIDTH / 2 + math.sin(z / 450.0) * (WIDTH / 2.5)
+            segment_width = trough_render_width / num_segments
+            
+            current_strip_points = []
+            
+            for i in range(num_segments + 1):
+                # Calculate the world x-coordinate for this point in the strip
+                x_offset = -trough_render_width / 2 + i * segment_width
+                world_x = trough_center_x + x_offset
+                
+                # Get the ground height at this specific point
+                world_y = get_ground_y(world_x, z)
+                
+                # Project this 3D point to 2D screen space
+                z_diff = z - player.z
+                CAMERA_DISTANCE = 40
+                if z_diff <= 0: continue
+                scale = CAMERA_DISTANCE / (CAMERA_DISTANCE + z_diff)
+                
+                y_diff = world_y - player_ground_y_for_render
+                player_base_y = int(HEIGHT * 0.8)
+                horizon_y = int(HEIGHT / 2)
+                
+                screen_x = WIDTH / 2 + (world_x - player.x) * scale
+                screen_y = horizon_y + (player_base_y - horizon_y) * scale - (y_diff * scale)
+                
+                current_strip_points.append((screen_x, screen_y))
+                
+            if prev_strip_points and len(current_strip_points) == num_segments + 1:
+                # We have two rows of points, so we can draw the quads between them
+                for i in range(num_segments):
+                    p1 = prev_strip_points[i]
+                    p2 = prev_strip_points[i+1]
+                    p3 = current_strip_points[i+1]
+                    p4 = current_strip_points[i]
+                    
+                    # Basic culling to avoid drawing huge off-screen polygons
+                    if p2[0] > 0 and p1[0] < WIDTH:
+                        poly_points = [p1, p2, p3, p4]
+                        trough_color = (230, 230, 245) # A slightly blue/shadowed white
+                        pygame.draw.polygon(screen, trough_color, poly_points)
+
+            prev_strip_points = current_strip_points
 
         # Sort obstacles by Z for correct drawing order
         obstacles.sort(key=lambda o: o.z, reverse=True)
 
-        player_ground_y = get_ground_y(player.z)
+        player_ground_y = get_ground_y(player.x, player.z)
         player_base_y = int(HEIGHT * 0.8)
         player_rect = pygame.Rect(WIDTH / 2 - 15, player_base_y - 40, 30, 50)
 
@@ -749,8 +948,8 @@ def run_game():
                         if not player.is_jumping:
                             player.is_jumping = True
                             player.y_velocity = 25
-                    elif obs.type in ["tree", "rock", "skier", "snowboarder", "snowmobile", "lift_pole"]:
-                        is_tall = obs.type in ["tree", "lift_pole"]
+                    elif obs.type in ["tree", "rock", "skier", "snowboarder", "snowmobile", "lift_pole", "ski_lodge", "deer"]:
+                        is_tall = obs.type in ["lift_pole", "ski_lodge"] # Trees are no longer "tall" so you can jump them
                         
                         # Crash if you hit a tall object, regardless of jumping
                         if is_tall:
